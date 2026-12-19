@@ -1,0 +1,845 @@
+# Limitations
+
+**This page is the canonical list.** Every limitation the library states anywhere
+— in an artifact's `known_limitations`, in the README, in the release notes —
+appears here, and a test asserts that the artifact's list is a subset of this
+page. If two documents ever disagree, this one is right.
+
+## Scope
+
+**Only the classification readiness verdict has been verified end to end.**
+Anomaly detection, dimensionality reduction, time series, text, and images are
+out of scope. Some of the machinery would appear to work on them; none of it has
+been verified for them.
+
+**Regression is verified at the model layer, not at the verdict.** The nine
+regressors are held to the same executed capability contracts as the classifiers,
+and they reach preprocessing through the same capability triple — the same
+registry, the same factory, the same plan. What has *not* been verified for a
+regression target is the readiness verdict itself: its thresholds, and the
+leakage checks behind it, were built and measured against classification targets.
+Class-imbalance reporting correctly does not apply to a continuous target; the
+association-based leakage signal has not been re-measured for one. An audit of a
+regression target records this in its own warnings.
+
+**Clustering is verified at the model layer, and its metrics are in-sample.** The
+six clusterers are held to the same executed capability contracts and reach
+preprocessing through the same capability triple. Three limitations are specific
+to them and none is a defect to be fixed later:
+
+- **The metrics score the rows the model was fitted on.** There is no target for
+  a score to be inflated by and the three metrics are internal, so this is not
+  the leakage the supervised layers refuse — but it does mean a silhouette
+  describes *this* partition and is not evidence that it will reproduce on new
+  data.
+- **No default ranking metric exists, deliberately.** All three internal metrics
+  reward compact convex clusters, and all three were measured preferring a wrong
+  partition to a correct one on non-convex data. A comparison reports the three
+  and orders by none.
+- **Half the catalogue cannot label an unseen row.** `DBSCAN`, `OPTICS` and
+  `AgglomerativeClustering` define no rule for a row they were not fitted on, and
+  asking them to assign one is refused rather than approximated.
+
+The readiness verdict has not been verified for a clustering run either. Its
+thresholds and its leakage checks were built against a target, and a clustering
+frame has none.
+
+**Delimited text, JSON, columnar, Excel and local SQLite files.** `aidatasetkit.ingestion.load_table`
+— which the CLI uses — reads `.csv`, `.tsv`, `.json` (an array of flat
+objects), `.jsonl`/`.ndjson`, `.parquet`, `.feather`/`.arrow`, `.xlsx`, `.xls`,
+`.sqlite` and `.sqlite3` files, a pandas DataFrame, or a list of records, and
+nothing else: no `.db`, no PostgreSQL, no SQLAlchemy, no
+database URLs, and no cloud storage. A `.txt` file is refused even when it
+holds CSV. A SQLite file is one ordinary table, opened read-only. The only
+table is selected automatically; more than one needs `table=` or `--table`.
+Views, virtual tables, shadow tables that belong to virtual tables, `sqlite_*` tables and caller-supplied SQL are refused. Eligibility uses `PRAGMA table_list` when that catalog classification exists. When it does not, a file that defines a virtual table is refused rather than guessed.
+There is no chunked SQLite scan. Parquet and Feather need the optional `parquet` extra (pyarrow);
+`.xlsx` needs the `excel` extra (openpyxl) and reads one eligible worksheet.
+`.xls` needs the same extra (xlrd 2.x, not a core dependency) and reads one
+eligible BIFF worksheet. A core install refuses `.xls`. A file that is HTML,
+XML, or a ZIP archive under an `.xls` name is refused. `.xlsm` and `.xlsb`
+stay unsupported. The name match is exact: case, spaces and Unicode are kept
+as written. One eligible worksheet is selected when `sheet=` is omitted; more
+than one needs `sheet=` or the CLI `--sheet` flag. Hidden and very-hidden
+worksheets stay eligible. Chartsheets are not worksheets. The selected title
+is recorded as `source_selector` with kind `sheet` and is part of the config
+fingerprint. The first row is the header. A macro-enabled `.xlsx` is refused.
+An `.xls` workbook's macros and VBA are ignored by the reader: they are not
+executed, extracted, or described, and that ignore is not a safety verdict.
+Formulas are not evaluated. An `.xls` cell keeps only the cached result; a
+missing cache is a missing cell, and an Excel error result is refused without
+the code or the formula text. Row, column and cell limits, and the
+field-length limit, apply to the selected worksheet; the file-size limit still
+covers the whole workbook and is applied before the workbook is opened. xlrd may parse inside that accepted byte budget. This is not a streaming reader. A
+header with no data rows is
+empty input, and a blank data row is kept as missing cells. JSON is read whole (bounded by the source-byte limit),
+while JSONL is checked as it streams.
+
+- **Encodings are never guessed by default.** utf-8 (default), utf-8-sig,
+  latin-1, cp1256 and cp1252 (Windows-1252) are read when
+  named; anything else — UTF-16 included — is refused. The opt-in
+  `detect_encoding=True` probe is described under "Values, codes and names on
+  load".
+- **Delimiters** `,` `;` tab `|` are detected from the first 64 KiB, and the
+  whole file is then validated. A file that is consistent under two delimiters
+  is refused as ambiguous; a row with too few or too many fields is refused, not
+  padded.
+- **Resource limits are still guards.** By default files are refused
+  above 64 MiB, 1,000,000 data rows, 1,000 columns, 10,000,000 data cells or
+  1,000,000 characters in one CSV/TSV field or in one textual or binary cell of
+  the selected worksheet. DataFrames and records are checked
+  before analysis/materialization as applicable; callers may provide an
+  immutable `IngestionLimits` policy. The CLI uses the same finite defaults and
+  exposes overrides. The default audit still loads an accepted file as one
+  pandas table.
+- **Chunked profiling is opt-in and CSV/TSV only.**
+  `profile_delimited_chunks` (and `aidatasetkit audit --chunked-profile`) scans
+  the whole population in chunks and does not load that population as one
+  table. Counts, missing values, finite and infinite counts, minimum, maximum,
+  distinct values and duplicate rows are exact. The sum is the correctly
+  rounded sum of the finite values (equal to `math.fsum`) and the mean is that
+  sum divided by the finite count; if the sum exceeds the float64 range both
+  are reported as missing. Distinct values and
+  row identity are kept on disk. Quartiles are a bounded deterministic sample
+  (`quantile_sample_size`, default 4096), labeled `deterministic_approximation`,
+  and are not a verdict input. The chunked command publishes a profile-only
+  artifact at stage `profiled` whose verdict is blocked, because quality, task
+  detection and preprocessing did not run. Its ingestion record describes the
+  file and sets `memory_bytes` to null. The default audit does not call this
+  path and keeps the stages `inspected`, `planned` and `prepared`. This opt-in
+  CSV/TSV scan is supported and tested. The default audit still loads one
+  pandas table.
+- **Strict ISO text is recognized and not converted.** A full audit records
+  `date_inference` when every non-blank value in a textual column is
+  `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM:SS` with an optional fraction and an
+  optional `Z` or numeric `±HH:MM` offset, and at least 8 such values were
+  scanned. Slash dates, month names, locale forms, compact dates, year-month
+  values, and numbers are not recognized. Nulls and empty strings are ignored;
+  surrounding whitespace is not stripped. The loaded values, dtypes,
+  operational detected kind, verdict, and dataset fingerprint stay as they
+  were. Chunked profiling does not run this scan. Recognition is supported and
+  tested; conversion is not part of it.
+- **Synchronous iterables of mappings load through `load_table`.** A
+  generator, iterator, or re-iterable container is consumed once, at most one
+  pull past `max_records`, shallow-copied, and turned into one DataFrame.
+  `max_keys_per_record`, `max_columns`, `max_cells`, and `max_record_chars`
+  apply. A generator is closed afterwards. A bare mapping, `str`, `bytes`,
+  `bytearray`, `set`, `frozenset`, `range`, and any async iterable are refused.
+  There is no streaming profile of that iterable. Blocking iterators, network
+  sources, side effects while pulling, hostile mappings, and nested mutable
+  values remain the caller's responsibility. `AIDataFacade.load` still
+  requires a DataFrame: `facade.load(load_table(source).frame)`. This
+  `load_table` ingestion is supported and tested.
+- **Not implemented yet:** generators of anything other than mapping records,
+  and arbitrary containers that are not a synchronous iterable of mappings.
+  A refused input is never published as a new audit.
+
+## Detection
+
+**Leakage detection is statistical.** A feature that encodes the outcome for
+reasons the numbers do not show will not be found. See
+[safety-model.md](safety-model.md#leakage-what-is-and-is-not-detectable).
+
+**Identifier detection is a heuristic.** A column of distinct values with an
+identifier-shaped name is *reported*, never dropped. A genuine measurement that
+happens to be unique per row looks the same.
+
+**Scaling applies to the numeric branch only.** A model declaring
+`requires_scaling` gets its numeric columns standardised; ordinal-encoded and
+one-hot columns are passed through as encoded. For a distance model — `knn` in
+either family — an ordinal column arrives with raw integer levels beside
+standardised numerics and weighs more in the distance than its spread deserves.
+Measured on a three-level ordinal beside one standardised numeric: standard
+deviations 1.0 and 0.8165.
+
+**Datetime columns are profiled but never engineered.** No day-of-week, no
+month, no elapsed time. Calendar features are a modelling decision.
+
+## Numbers
+
+**Infinity is not supported as a trainable value.** A column containing one is
+held back and the run is blocked, with the reason recorded.
+
+**Values beyond the float32 range are not rejected.** Several scikit-learn
+estimators cast input to float32 internally, where a finite value above
+approximately 3.4e38 becomes infinite and the estimator raises. Profiling does
+not currently flag this.
+
+**Very small feature ranges can be discarded by tree models.** scikit-learn
+treats a feature as constant when its spread falls below an absolute threshold of
+1e-7 after a float32 cast. A quantity recorded in units so small that the whole
+column spans less than a ten-millionth is silently dropped by the tree family.
+Standardising rescues it. Measured on the regressors as well as the classifiers:
+importance 0.9997 at a range of 5.5, 0.2321 at 5.5e-07, and 0.0000 at 5.5e-08.
+
+**A regression target below about 1.5e-8 in standard deviation silently stops
+the tree family.** scikit-learn's tree splitter compares a candidate split's
+impurity improvement against a tolerance derived from double eps. When the
+target's variance falls beneath it, every node looks pure, no split is taken,
+and `decision_tree_regressor`, `random_forest_regressor`, `extra_trees_regressor`
+and `gradient_boosting_regressor` return the training mean for every row — with
+no error, no warning, and a perfectly well-shaped array of finite numbers.
+Measured: R² 1.000 at a target standard deviation of 2.2, 0.706 at 2.2e-08, and a
+constant prediction at 2.2e-09. `linear_regression`, `ridge_regression`,
+`knn_regressor` and `hist_gradient_boosting_regressor` are unaffected. This is
+the target-side mirror of the feature-side threshold above. Rescaling the target
+rescues it; the library will not do that for you, because the units of the thing
+being predicted are yours.
+
+**StandardScaler overflows above a magnitude near 1e200, and underflows below
+about 1e-161.** The variance pass squares each value. Above the range, a column
+of finite float64 values produces an all-`NaN` scaled column and a numpy
+`RuntimeWarning`; no built-in model can reach that silently, because no model
+both requires scaling and consumes `NaN` natively, so the `NaN` reaches an
+estimator that refuses it — though the resulting error names `NaN` rather than
+the overflow behind it. Below the range the variance underflows to exactly zero,
+scikit-learn sets `scale_ = 1.0`, and the column passes through **completely
+unscaled** with no warning at all — so a model that asked for scaling silently
+does not get it. That direction is the quieter of the two.
+
+## Data integrity policies
+
+**Missing group keys** (`aggregate_by_period`, `financial_trend`):
+- With `missing_groups="keep"` (the default), rows whose group key is missing
+  form their own null-keyed group. They are counted in the
+  `missing_group_key_rows` metric and named in a warning.
+- `"refuse"` raises with counts only.
+- There is no silent exclusion policy.
+- `group_aggregate` and `pivot` take `missing_groups`. `group_aggregate`
+  defaults to `"keep"`; `pivot` defaults to `"drop"`. An explicit drop is
+  counted and named in a `dropped_missing_group_rows:<n>` warning.
+
+**Unmatched fact rows** (`cross_dataset_aggregate`):
+- With `unmatched_facts="report"` (the default), the result counts the
+  aggregated, retained and excluded fact rows. Each sum reconciles as
+  input = aggregated + excluded, and unknown amounts are counted, never
+  treated as 0.
+- The result status is `fact_coverage_incomplete`.
+- `"refuse"` raises instead.
+- `relationship.status` still reports the contract verdict separately.
+
+**Join key equality:**
+- Keys must belong to the same equality family. bool vs number, naive vs
+  tz-aware datetime, timedelta vs number and text vs number are refused
+  before the merge.
+- Cast explicitly if the pairing is intended.
+
+**Memory:**
+- The ingestion limits bound declared and decoded sizes before
+  materialisation. They are **not** a hard memory ceiling: openpyxl reads
+  shared strings eagerly within the budget.
+- A Parquet footer that understates its page sizes costs one decoded batch
+  before refusal.
+- While a CSV field exceeds the current global limit, the raised global is
+  briefly visible to other code in the process.
+
+## Numerical conventions and policies
+
+**Aggregation:**
+- **Aggregations skip missing values.** A `sum` over a group with no observed
+  value is missing, not 0. It is counted in `sum_no_observed_values:<name>:<n>`.
+  A partly observed group sums its observed values only, and the skipped
+  values are counted in `sum_skipped_missing_values:<name>:<n>`. Use `count`
+  for the observed count, or `financial_trend`, which reports a period total
+  only when every row carries it.
+- **`sum`, `mean`, `median` and `std` refuse text, bool and categorical
+  columns.** Cast explicitly, for example to compute a proportion of true.
+- **Amounts are float64.** Integers above 2**53 lose units, and a small
+  difference between very large amounts can cancel. When that
+  matters, use integer minor units or exact arithmetic outside the library.
+  `Decimal` object columns are summed exactly by `group_aggregate`, but
+  `financial_trend` converts them to float64.
+- **Cross-dataset aggregation** reduces dimension-side columns only with
+  `min`/`max` under one-to-many and many-to-one. Aggregate dimension measures
+  on the dimension table.
+- **inf in an aggregation** is reported (`non_finite_values:<name>:<n>`), not
+  refused.
+
+**Time series:**
+- **Trend time axis.** `detect_trend` fits the slope against the real time
+  axis: order units, days for datetimes, periods for `Period`.
+  - When `order_by` is text (for example `"2024-01"` labels), the slope is per
+    sorted row, and a period absent from the rows cannot be seen. The result
+    then carries `trend_time_axis_row_position`.
+  - Convert the labels to `Period` or datetime to make gaps count.
+- **Positional lag in `seasonality_indicators`.** `seasonal_period` counts row
+  positions; absent rows are not inserted. Irregular spacing is warned about,
+  not corrected. Complete the calendar first, for example with
+  `aggregate_by_period(missing_periods="complete")`.
+- **Text in signal value columns.** `detect_trend`, `seasonality_indicators`
+  and `temporal_anomaly_candidates` coerce non-numeric values to missing and
+  count them in `missing_observations_in_series`; they do not refuse them.
+- **Forecast cutoffs.** `train_cutoff` must have the order column's type.
+  - On a text `order_by`, the cutoff is compared as text, the same order the
+    series is sorted in, so labels must sort chronologically as text (ISO
+    `YYYY-MM…` does).
+  - A cutoff that cannot be compared is refused.
+- **`PeriodSpec.week_anchor`** is the last day of the week. Use `SUN` for ISO
+  weeks.
+
+**Statistics and scoring:**
+- **Chi-square on a 2x2 table uses the Yates continuity correction by
+  default.** That is `correction=True`, the scipy and R convention, and the
+  result says so in `assumptions`. Cramér's V never uses the correction. The
+  small-sample warning fires when any expected count is below 5.
+- **Near-constant columns are constant.** z-scores, moments, correlation and
+  table scaling treat a column whose values differ only by floating-point
+  rounding noise (scikit-learn's relative bound) as constant.
+- **`deterministic_score` refuses missing values by default.**
+  - `missing="zero"` is an explicit opt-in that counts a missing value as 0
+    and records the count in `result.attrs["missing_values_treated_as_zero"]`.
+  - Text and infinite values are always refused.
+  - For 0–100 scoring with a direction, use `prepare_scoring_inputs` and
+    `ScoringInputs.score`.
+- **Weighted metrics refuse negative weights and text.**
+  `compare_segments(weighted=True)` excludes zero, negative and missing weights
+  and counts them in `warnings`.
+
+## CLI and exports
+
+- **`aidatasetkit transform` works**. It reads any format `audit`
+  reads, with the same ingestion limits (`--max-rows`, `--max-cells`, ...), runs
+  the recipe on the loaded frame, and writes the output CSV plus a lineage JSON
+  (`--lineage-out`, default `<output>.lineage.json`). Both files are staged and
+  moved into place only when both are complete: a failed run leaves no output
+  and keeps an earlier pair as it was. An output or lineage path equal to the
+  input or the recipe is refused. `join_tables` is still Python-API only.
+- **Exit codes and error lines**. Every failure is exit 1
+  and one `error:` line on stderr: `error: <LibraryErrorType>: <message>` for a
+  library error, `error: File not found: <path>`, `error: <OSErrorType>:
+  <reason>: <path>`, or `error: InternalError: ... (cause: <type>) Re-run with
+  --debug ...` for anything unexpected. The cause's type is named, its text is
+  not (it could quote a cell value); `--debug` shows the full traceback. A bad
+  recipe (not JSON, not UTF-8) is a `ConfigurationError`. Library messages
+  report counts and column names, not cell values; column names are data the
+  user supplied and are shown.
+- **Terminal output is control-free**. Everything the CLI prints --
+  summary, errors, file names, column names -- has C0/C1 controls (including
+  ESC, BEL, CR, LF, tab), DEL and the bidi embeddings/overrides/isolates
+  (U+202A–U+202E, U+2066–U+2069) replaced by visible `\xNN` / `\uNNNN`
+  escapes. Right-to-left text and LRM/RLM are shown unchanged. `report.html`
+  is HTML-escaped but may still contain inert control bytes.
+- **Formula neutralisation in exports**. `export_csv`, `export_excel`
+  and the `transform` output CSV treat a text cell (data or header) starting
+  with `=`, `+`, `-`, `@`, tab, CR, LF or full-width `＝ ＋ － ＠` as a formula
+  risk. A text cell that is exactly a plain decimal number (`"-5"`, `"+1.5e3"`)
+  is not. CSV: the cell gets a leading apostrophe (`'=HYPERLINK(...)`). Excel:
+  every text cell is written as a string cell, verbatim, never a formula.
+  Numeric, boolean and datetime values -- negative numbers included -- are never
+  changed. `ExportResult.limitations` (and the lineage key
+  `output_text_policy`) state the policy and the count. Opt out with
+  `neutralize_formulas=False` / `--no-formula-neutralization` for a
+  machine-to-machine round trip; the opt-out is recorded too. The apostrophe is
+  content: a reader that wants the original drops exactly one leading `'`.
+  Text such as a phone number `+1 555 0100` is escaped too.
+- **Public visualization API** (P13-F03). The dashboard builder and the export
+  helpers are importable from `aidatasetkit.visualization` as well as their
+  home modules.
+
+## Analytics (known gaps)
+
+These are known gaps, not intended behaviour. They are listed here so nobody
+relies on them unknowingly.
+
+- **Several results serialise evidence only.** `to_dict()` on, for example,
+  `compare_segments` carries fingerprints and parameters but no values. Use
+  `result_payload` to give an AI context the numbers. It exports
+  numeric measures and declared periods in clear and nothing else by default;
+  see "AI context privacy and truth classes" below.
+- **Multi-value text is split literally.** No stemming, synonyms or semantic
+  matching; case-sensitive unless `casefold=True`.
+- **Benchmarks are measurements on one machine**, not guarantees. The
+  multi-dataset benchmark does not measure million-row joins or open-ended
+  relationship discovery.
+
+## Error contracts
+
+- **Library errors are also builtin errors.** `ValidationError` inherits
+  `ValueError` and `ValidationTypeError` inherits `TypeError`, for
+  compatibility with code written against the earlier bare raises. Catch
+  `AIDatasetKitError` (or `ValidationError`) in new code; catching
+  `ValueError` also catches unrelated bugs.
+- **Some bare raises remain**
+  (`evidence/context_builder.py`, `evidence/context_types.py`,
+  `evidence/types.py`, `contracts/relationship.py`,
+  `trends/segment_compare.py`): 28 sites, listed in
+  `tests/unit/test_r3b_error_contracts.py::PENDING_OTHER_STREAM`. Until they
+  are converted, `compare_segments` and `check_dataset_schema_compatibility` can still
+  let a raw `TypeError`/`ValueError`/`NotImplementedError` escape on a wrong
+  argument kind (`tests/unit/test_r3b_public_fuzz.py::PENDING_OTHER_STREAM`).
+- **The fuzz covers the facade delegates**, with one valid call per delegate
+  and twelve bad values per parameter plus empty and non-frame inputs. It is
+  not an exhaustive search: nested values (an aggregation spec with a bad
+  `fn` type, a rule mapping with a list as `column`) and the modelling path
+  (`load` ... `predict`) are not fuzzed.
+- **Third-party messages are not chained in ingestion.** Ingestion refusals
+  built from a parser error (CSV, JSON, Parquet, Feather, Excel, XML, YAML,
+  SQLite) are raised `from None` on purpose: those messages can quote file
+  content, and the library never puts cell values in its errors. The
+  refusal's own message names the cause. Memory exhaustion is the exception:
+  its `MemoryError` is kept as `__cause__`.
+- **Decoded-size budgets have no knob of their own.** `DecodedSizeLimitError`
+  separates them by class, but the budgets stay fixed multiples of
+  `max_source_bytes` (8x for an `.xlsx` archive, 4x for Parquet/Feather
+  payload); there is no `IngestionLimits.max_decoded_bytes`. Adding one would
+  change the public dataclass, the CLI flags and the chunked-profiling limit
+  map together; it was left for a release that can make that API change.
+- **Error codes are derived from class names** unless a class pins one. A
+  renamed exception class must pin its old code to keep it stable.
+- **Facade delegates forward `**kwargs`.** Their return types are declared, but
+  parameters are checked by the delegated function, not by the facade
+  signature. Only the methods in `RECORDED_OPERATIONS` write to the run
+  record; analytics delegates carry their own evidence in their results.
+
+## AI context privacy and truth classes
+
+- **Result tables reach an AI context under a default-deny policy.** Only
+  numeric non-identifier measures, producer-declared periods and structural
+  columns, and columns you allow (`allow_columns`, `column_roles`) are exported
+  in clear; group labels are digested; everything else is `"[redacted]"`. The
+  rule for "identifier-like" numbers is conservative and fallible in both
+  directions: a measure whose values all have eight or more digits, or whose
+  name contains a personal or identifier token, is redacted until you declare
+  it. In a column inferred to be a measure, any whole-number cell of nine or
+  more digits (the length of phone numbers and national IDs) is redacted on its
+  own, even when the rest of the column is exported; a genuine total
+  that large needs `column_roles={"<column>": "measure"}`. See
+  [privacy.md](privacy.md).
+- **Key and value-pattern redaction is best effort.** It is defence in depth for
+  mappings you build yourself, not a boundary, and not complete PII detection.
+  Column names are always exported. Text under any key containing the word
+  `name` is redacted unless the key names a structural thing (`column_name`,
+  `metric_name`, `test_name`, ...), so `arabic_name` or `display_name` is
+  redacted; numbers under such keys survive.
+- **Digests are guessable** for small domains, and there is no minimum group
+  size: a per-person aggregate is still that person's record.
+- **The relationships truth class is derived from evidence.** Only validation
+  reports of caller-declared contracts with status `verified` make a section
+  `verified_relationship`; discovery candidates give `candidate_relationship`;
+  verified plus candidates, rejections or vacuous validations give `mixed`;
+  empty, rejected-only and empty-input ("unverifiable") validations give
+  `insufficient_evidence`. A `section_kind` override the evidence does not
+  support — verified or mixed without validated reports, `observed_fact` on
+  forecasts, a relationship class on another section — is refused, and the
+  refusal is recorded in the section `limitations`. A verified M:N contract
+  means "verified as M:N", not "safe to aggregate across". A mapping counts as
+  a validation report only with the full report shape (contract keys,
+  cardinalities, non-negative integer counts and an explicit empty
+  `violations` list); a bare `status: "verified"` flag is not evidence.
+  Even a complete mapping is not believed: see "Evidence, publication and
+  residuals" below.
+- **A withheld table value quoted inside free text in the evidence** (for example `"max was 12345678901"`) is replaced too, on token boundaries, for values of six or more characters; beyond 2000 such values only single tokens are matched.
+- **Context `limitations` and `warnings` must be sequences of strings.** A bare
+  string is refused.
+- **Dashboards digest group and category labels by default**
+  (`label_policy="digest"`); `"clear"` is an explicit opt-in.
+
+## Evidence, publication and residuals
+
+- **Verified relationships need library-issued evidence.**
+  The trust model is in-process provenance, not cryptographic authenticity.
+  A relationships section is `verified_relationship` only when its verified
+  reports are (a) `RelationshipValidationReport` objects that
+  `validate_relationship` created in this process (directly, inside a mapping,
+  or via `apply_validated_join(...).relationship`), or (b) the unmodified
+  payload object returned by `relationship_payload` /
+  `build_multi_dataset_context`, which the library registers with a digest of
+  its content. Everything else that claims to be verified -- a `to_dict()`, a
+  copy, an edited payload, a report read back from JSON, a report object
+  constructed by hand -- is a claim of unverifiable origin and counts as
+  `candidate_relationship`, with an `unverified_relationship_claims`
+  limitation. To re-establish verification across a process boundary, pass the
+  frames and contracts to `build_multi_dataset_context`, which re-runs the
+  validation. Code running in the same process can still defeat this (for
+  example with `object.__setattr__`); it is a guard against mislabelled data,
+  not against hostile code.
+- **Privacy follow-up.** A value a result table withholds (an
+  ID-like integer, a group label) is now replaced in every section of the
+  context, not only in that result's evidence. Text containing nine or more
+  consecutive digits that are not part of a word, decimal, digest or timestamp
+  token (`"call 0912345678"`) is redacted. Still not covered, by design:
+  identifiers shorter than nine digits in an inferred measure column (an
+  eight-digit customer number looks like an amount), numbers placed directly in
+  a mapping you build (`{"top": 12345678901}`; only result tables are
+  value-scanned), and identifiers written with separators inside longer text
+  (`"call 091-234-5678"`). A whole text value that is only digits and
+  separators (including `"3.14159265358979"`) is treated as phone-like and
+  redacted. Default-deny by column is the primary control; the digit rules are
+  defence in depth and not complete PII detection.
+- **Context budget (AI-004, AI-005).** Optional sections are dropped in the
+  documented order, and a dropped section is then restored whenever it fits
+  beside the sections kept, so a later large section is dropped without also
+  dropping an earlier small one. `ContextLimits` still accepts budgets from
+  1024 bytes, below the size of an empty context (about 1.9 KB); such a budget
+  is refused at assembly with `ContextResourceLimitError`, whose message gives
+  the smallest size the inputs allow. Raising the floor was not done because
+  existing callers use 1024-1500 byte budgets to obtain that refusal.
+- **Publication.** The library never creates links
+  in an output directory, so `runs/`, `.staging/`, `CURRENT`, a run directory,
+  `manifest.json` or a member that is a symlink, FIFO, device or other
+  non-regular file is refused (writer: `PublicationError`; reader:
+  `CorruptPublicationError`), and the reader reads at most the expected bytes
+  plus one. The checks are path-based: a process that can write into the output
+  directory *while* a run is published can still race them, so keep the output
+  directory writable only by its owner. The output directory itself may be a
+  link (it is your choice). Published names and run ids are matched in full; a
+  trailing newline is refused.
+- **Delimited ingestion reads one snapshot.** CSV/TSV files are read
+  once, at most `max_source_bytes + 1` bytes, and validated and parsed from that
+  snapshot; peak memory therefore includes the file bytes (bounded by
+  `max_source_bytes`, 64 MiB by default) for the duration of the load. With
+  `max_source_bytes=None` the whole file is held in memory. A file changed
+  during or after the read is still refused.
+- **Correctly rounded sum.** `StatisticsEngine.sum` uses `math.fsum` (an exact
+  integer sum when `fsum` overflows internally), about 50x slower than
+  `numpy.sum` on large arrays (0.2 s for two million values). Other moments
+  keep NumPy's pairwise summation.
+- **Offline tripwire.** `scan_package_for_forbidden_patterns` resolves
+  import aliases and constant-folded names, but cannot see names built from data
+  at run time or methods on objects of unknown type; a clean scan means none of
+  the listed patterns is spelled in the source.
+
+## Typing and architecture hygiene
+
+- **SQLite hardening needs Python 3.12.** The SQLite reader applies
+  `SQLITE_DBCONFIG_DEFENSIVE=1`, `SQLITE_DBCONFIG_TRUSTED_SCHEMA=0` and
+  `SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION=0` through `Connection.setconfig`,
+  which CPython provides from 3.12. On Python 3.11 these three settings are
+  **not applied** (the code gates on `sys.version_info >= (3, 12)`). On every version the file is still opened
+  `mode=ro` with `PRAGMA query_only=ON`, only one ordinary table is read, no
+  caller SQL is accepted, and the library never calls `enable_load_extension`.
+  Use Python 3.12+ when reading SQLite files you do not trust.
+- **Text-length statistics cover genuine strings only.** In a
+  categorical column, `text.min_length`, `max_length`, `mean_length` and
+  `empty_string_count` are measured over `str` values only. Booleans, numbers,
+  dates, `Decimal`, bytes and numeric category values are no longer measured
+  through their text form, and `b""` is not an empty string. A categorical
+  column holding no strings at all reports no lengths and an empty-string count
+  of 0. Lengths are Unicode code points (`len`), so a combining sequence counts
+  each code point. The audit golden fixtures carry no text summary and are
+  unchanged.
+- **`ModelFactory.create` is typed `Fittable` (B1).** It was annotated
+  `Estimator`, which was wrong for `dbscan`, `optics` and `agglomerative`
+  (no `predict`). The returned object is unchanged; type-checked callers that
+  call `predict` should narrow with `isinstance(estimator, Estimator)`.
+- **Grouped reductions are not one kernel.** The 14 `.groupby`
+  calls in 11 modules stay separate, each with an explicit null-key (`dropna`)
+  and ordering (`sort`) policy recorded in `tests/unit/test_r4c_groupby_policy.py`;
+  all pass `observed=True`. Group-wise `fill_missing` (ffill/bfill with
+  `group_by`) leaves rows whose group key is missing unfilled.
+- **Long functions.** 19 functions remain at 120 lines or more
+  (listed in `tests/unit/test_r4c_function_length_ratchet.py`); they may shrink
+  but not grow, and no new function may reach 120 lines.
+- **Columns are addressed by position or real label.**
+  `multivariate_summary` no longer looks columns up by their text form: a frame
+  with columns `0` and `"0"` gets correct correlations (it read `"0"` twice),
+  but `columns` in the result still shows text, so both appear as `"0"`; the
+  warning `column_labels_share_text_form` says so and the order is the frame's.
+  A selected label that occurs more than once in the frame is refused
+  (`SchemaError`). `assign_rule_segments` uses a rule's `column` as the real
+  label (a rule naming `0` no longer matches a column `"0"`).
+  `FrequencyTable.to_dict` refuses (`ValidationError`) a table where distinct
+  values share a text form (`1` and `"1"`), which used to merge them into one
+  key and lose a count; `to_frame` keeps the values.
+- **Helpers kept apart on purpose.** `segmentation`'s
+  frame check (message without the received type), `transform`'s column-name
+  check (reports the offending index) and the three module-private `_jsonable`
+  helpers differ in behaviour and are documented, not merged. None of those
+  three rejects non-finite floats; the inf policy of the evidence serializer,
+  the dashboard cell and the AI-context cell is now one documented policy (see
+  "One non-finite policy for JSON outputs" below).
+
+## Dependencies and input amplification
+
+- **Dependency floors carry advisories into account, not only tests.** The
+  `parquet` extra starts at pyarrow 17.0.0 (CVE-2024-52338 / PYSEC-2024-161 is
+  listed for pyarrow below 17; its text names the Arrow R package, and the floor
+  was raised rather than argued). The reserved `boosting` extra starts at
+  lightgbm 4.6.0 (PYSEC-2024-231). No model imports lightgbm, xgboost or
+  catboost yet; the floors only decide what an install of the extra may pull in.
+  Advisory feeds list pyarrow 15.0.0 through 23.0.0 (so the 17.0.0 floor) under
+  CVE-2026-25087; the advisory says the affected IPC pre-buffering path is not
+  exposed in Python, so the floor was not raised further. pytest below 9.0.3 (CVE-2025-71176) remains in both constraint sets;
+  it is a development tool only.
+- **The cell-text budget also applies on pandas 2.** pandas 2 keeps one Python
+  object per shared string, so the fan-out cost memory only on pandas 3; the
+  same budget is enforced on both so the accepted inputs do not depend on the
+  pandas major.
+- **`.xlsx` shared strings.** The streamed cell text of the selected worksheet
+  may total at most the archive budget (8 x `max_source_bytes`, 512 MiB of
+  characters by default); more is a `DecodedSizeLimitError`
+  (`limit_name="max_decoded_bytes"`). The shared string table may hold at most
+  `max_cells` entries; it is counted before openpyxl loads it, and more is a
+  `CellLimitError`. These are bounds on what is held, not a memory ceiling:
+  openpyxl still holds an accepted table at about seven times its XML (10 M
+  short entries, about 1.4 GB), and pandas 3 with pyarrow grows a string
+  buffer by doubling, so text near the budget can need about twice its size
+  while the frame is built. An `ArrowMemoryError` there is reported as
+  `ResourceLimitError` (`limit_name="memory"`). A table that declares a DTD is
+  refused as malformed.
+- **`.xls` is still not streamed.** xlrd reads the whole workbook and parses
+  its shared string table on open (about 9x the file's bytes for many short
+  strings) and the selected worksheet before the row, column and cell limits
+  apply. The reader no longer pays the padding amplification (a 5 KB file with one far
+  cell no longer allocates 16.7 M padding cells) and applies the cell-text
+  budget, but a worksheet of real blank cells (MULBLANK records) still costs
+  roughly 6x its file size before a cell-limit refusal. For untrusted `.xls`,
+  lower `max_source_bytes` or run under an OS memory limit.
+- **XML entity expansion depends on the interpreter's expat.** Billion-laughs
+  input in a worksheet part is stopped by expat's amplification limits
+  (expat >= 2.4.0, bundled with every supported CPython build; a Linux distro
+  Python links the system expat). The shared string part refuses any DTD by
+  itself.
+
+## Performance and residuals
+
+- **Benchmark figures belong to one machine profile.** The figures quoted in
+  this document were measured during development on two machines: a 16-thread
+  Windows 11 laptop (15.7 GiB RAM, CPython 3.12.16) and an older 4-thread Linux
+  laptop (7.2 GiB RAM, CPython 3.12.14). Both used pandas 3.0.5 and numpy 2.5.2,
+  so the two sets differ by machine, not by pandas or numpy version. Figures
+  from different machines are not compared with each other. `scripts/benchmark_suite.py` now
+  writes `run_parameters.machine_profile` (OS, CPU model and count, total RAM,
+  Python, pandas and numpy versions, a profile `id` and an optional
+  `--machine-profile` label) and the 1-minute load average before and after
+  the run; `--table` and `--compare` print the profile of each report. No
+  figure is a service level, and none was measured on the minimum stack
+  (pandas 2.1.4).
+- **Chunked file profiling saves memory only at large sizes.**
+  Measured on the 16-thread Windows machine: at 100k rows `profile_delimited_chunks`
+  took 8.85 s with a 187 MB peak RSS against 3.28 s and 163 MB for loading and
+  profiling the table, so it is slower **and** uses more memory there. At 1M
+  rows its peak RSS was 273 MB against 389 MB (about 70%), but it took 260 s
+  against 13.1 s (about 20 times slower), and a 3-repetition run did not finish
+  within a 1800 s worker timeout (one repetition did, within 3600 s). Where the
+  crossover lies between those sizes, and on other machines, was not measured.
+  Use the chunked scan for files that do not fit in memory when loaded, not as
+  a faster profile.
+- **Loading a CSV costs several passes over the file.** Besides
+  the pandas parse, `load_table` validates every row with a separate parser
+  (limits and parser agreement) and scans the bytes once for values that
+  look like codes (leading zeros, integers of 16+ digits). An earlier version
+  of that scan also matched the mantissa of every full-precision float, so any
+  such file was parsed a second time as text and every cell tested in Python: a
+  600k-row two-column float file took about 8 s instead of about 1 s. The scan
+  now matches whole integers only and counts the tokens in one pass (results
+  unchanged); the same file takes about 3 s on the same shared machine.
+  Indicative, not a service level.
+- **Multi-value frequencies are still pure Python per value.**
+  Per-key row sets, repeated Unicode normalisation of identical
+  pieces and redundant missing-value checks were removed; outputs are identical to the
+  previous implementation (verified against it on both stacks), except that
+  `to_dict()` now refuses groups sharing a text form (see the sweep below). On the 4-thread Linux
+  test machine (Linux, shared with other processes; indicative medians of 10
+  runs) a grouped 200k-row workload went from 3.8–4.2 s
+  to 2.3–2.5 s on pandas 3.0.5 (about 1.7x) and from 5.5 s to
+  2.4 s on pandas 2.1.4 (about 2.3x). It remains about 3.5–7.5 times slower than
+  a vectorised `str.split`/`explode`/`groupby` count, which does not apply the
+  library's policy (normalisation, de-duplication, missing-group accounting).
+  The 13.3 s figure at 1M rows quoted in `docs/api-guide.md` predates this
+  change and has not been re-measured.
+- **One non-finite policy for JSON outputs.** NaN, `pd.NA` and
+  `pd.NaT` are missing values and become `null` in every JSON output. An
+  infinity is never silently written as `null`: audit artifacts
+  (`canonical_json`) refuse it with `SerializationError`, dashboard panels
+  refuse it with `ValidationError` (a panel has no field that could declare a
+  replaced value), and agent-context result tables write `null` and count the
+  cell in `non_finite_cells` (NaN and infinities together; the sign of an
+  infinity is not kept). Dashboard and agent-context cells now share one
+  converter, `aidatasetkit.core.serialization.json_scalar`. The three
+  module-private `_jsonable` helpers of `transform` and `trends` (see above)
+  return in-memory values, not JSON text, and still pass infinities through.
+- **`AIDataFacade.transform(..., timeout_seconds=)`.** The
+  facade now forwards a cooperative deadline to `apply_transform`, with the
+  same validation and the same `OperationTimeoutError` on expiry (recorded as
+  `refused` in the run record). The deadline is cooperative, not a hard
+  cancellation.
+- **Lineage refuses labels that share a text form.**
+  `AuditBuilder.build` matches lineage outputs to features by text form. A plan
+  or lineage mapping handed to it with two distinct labels of the same text
+  (`0` and `"0"`) is refused with `SchemaError`; it used to give both features
+  the outputs of one of them. The planner already refused such frames, so the
+  standard audit path is unchanged.
+
+- **Labels that share a text form are never merged silently.** `AIDataFacade.statistics()` is keyed by the real column
+  label: columns `0` and `"0"` get two summaries, and a non-string label is
+  its own key (`stats[0]`, no longer `stats["0"]`). Text-keyed JSON mappings
+  refuse two labels of one text form with `SerializationError`:
+  `TargetProfile.to_dict` class counts and ratios, the audit artifact's target
+  class labels and counts, `ColumnKinds.to_dict`, `MultiValueFrequencies.to_dict`
+  denominators, and agent-context result tables whose columns include `0` and
+  `"0"`. Charts refuse (`InvalidVisualizationRequest`) a category or class
+  column where a text and a non-text value read the same; grouped bars now keep
+  `1` and `True` as separate categories. The remaining cases are covered under
+  "Equality and labels", below.
+
+## Equality and labels
+
+Policy: a bool is never the same category as a number; text is never the
+same label as a number; numbers of different types that are equal (`1`, `1.0`,
+`numpy.int64(1)`) are one numeric value.
+
+- **`True`/`1` and `False`/`0`.** Python treats them as equal,
+  so a dict, `value_counts` or `groupby` would count them as one. Results keyed
+  by value in a dict cannot hold both, so these refuse a column (object dtype)
+  holding a bool and a number equal to it, with `ValidationError`:
+  `FrequencyTable`, `TaskDetector` for a classification target, and
+  `multi_value_frequencies(by=...)` for the grouping column. A bool next to a
+  number it does not equal (`True` and `2`) is counted as before.
+  `group_aggregate` returns a frame and keeps them as separate groups (the bool
+  key value comes back as the caller's bool). Not changed: `1` and `1.0` stay one
+  value at these sites. `pivot` refuses a key column (index or columns) that
+  holds a bool and a number equal to it. Other
+  `groupby` sites outside these findings still treat `1` and `True` as one key.
+  Cast such columns to one type first.
+- **Segments.** `assign_categorical_segments` labels segments by
+  the text of the values, so two distinct values with one text form (`0` and
+  `"0"`) are refused with `SchemaError`. `1` and `True` read differently and
+  stay two segments. A real value equal to the reserved `<missing>` label is
+  still one segment with missing rows (open). `deterministic_score` records
+  `attrs["missing_values_treated_as_zero"]` by the column label as given in
+  `weights` (was its text).
+- **Dataset comparison.** `compare_datasets` matches columns by
+  text. Two distinct labels with one text form, on one side or across the two
+  (`0` versus `"0"`), are refused with `SchemaError` instead of a raw
+  `KeyError`; a non-text label present on both sides (column `0`) is now
+  compared. The result frame and parameters still name columns by text.
+
+## Values, codes and names on load
+
+One policy for every reader, so a table means the same thing whichever file
+format it came in:
+
+- **Only empty cells are missing.** A CSV/TSV cell is missing when it is empty
+  (`,,` or `""`). Text such as `NA`, `N/A`, `None`, `null`, `NULL`, `NaN` or
+  `#N/A` stays text — `NA` is Namibia's ISO code — exactly as the JSON, XML,
+  YAML (`null`/`~` aside, YAML's own null), `.xlsx` and `.xls` readers keep a
+  string they are given. When a text column holds one of those common markers,
+  a load warning names the column, the markers and their count.
+  `LoadOptions(na_values=("NA",))` reads the named texts as missing (CSV/TSV
+  only). Consequence: a numeric CSV column that writes its gaps as `NA`
+  (Palmer Penguins) loads as text until `na_values` names the marker; the
+  quality check then reports it as `possible_numeric_stored_as_text`. Earlier
+  development versions applied pandas' default list without a word.
+- **Codes keep their text.** A CSV/TSV column that pandas would read as
+  numbers is kept as text when one of its values is a digit string with a
+  leading zero (`01`, `00123`, `-007`, `01.5`), or, in a column that would be
+  float64 (it has a decimal or an empty cell), an integer of 16+ significant
+  digits, which float64 cannot hold exactly. A warning names the column. Every
+  other numeric column is read exactly as before (byte-identical evidence).
+  `LoadOptions(text_columns=(...))` forces text for named columns; an unknown
+  name is refused. The rule is about text that a number would change; numeric
+  formatting such as `1.50` or `1e3` is still read as the number it writes.
+  A `.xlsx` number cell formatted to *display* leading zeros is a number in the
+  file and is read as one; a text cell is read as text. An unquoted YAML scalar
+  with a leading zero stays text per value (other values of that key may be
+  numbers). JSON, XML and SQLite keep the type the file stores.
+- **Blank header cells are named by position.** In CSV, TSV, `.xlsx` and
+  `.xls` a blank header cell names its column `column_<position>` (1-based)
+  and a load warning lists the positions; two blank cells are no longer a
+  duplicate-header refusal. A positional name that collides with a real header
+  is refused as a duplicate. `header=False` names every column `column_1` ..
+  `column_n` (strings, so every transform can address them); it used to number
+  them 0 .. n-1 as integers.
+- **SQLite columns are typed by the values they store.** SQLite types values,
+  not columns. A column holding only INTEGER values (and NULL) is `int64`, or
+  nullable `Int64` when a value is NULL; INTEGER and REAL is `float64` (unless
+  an integer is beyond 2**53, then `object`); any TEXT or BLOB, or only NULL,
+  stays `object` with the values as stored. The declared type is not
+  consulted: affinity only converts on insert, and `typeof()` is what the
+  database holds. Numbers held in an `object` column from any source
+  are still reported by `possible_numeric_stored_as_text` (so preprocessing's
+  `numeric_text_policy` still applies), but the message says "stored as Python
+  objects, not a numeric dtype" rather than "stored as text".
+- **`detect_encoding=True` chooses between cp1256 and cp1252.** After a BOM and
+  a strict utf-8 probe (a character cut by the 64 KiB probe's end is not a
+  failure), a single-byte file is cp1252 when no byte reads as an Arabic letter
+  under cp1256, or when its non-ASCII bytes sit inside Latin words; cp1256 when
+  they form Arabic words. One side must outnumber the other 20 to 1, otherwise
+  the load is refused with `EncodingError` naming both candidates. The note in
+  the warnings says which evidence decided. It is a heuristic over the first
+  64 KiB, so naming the encoding stays the safer path; latin-1 is never chosen.
+- **Snapshot reads are chunked.** A CSV/TSV snapshot is read in 1 MiB chunks up
+  to `max_source_bytes + 1`, so a raised limit no longer reserves that much
+  memory for every file. Running out of memory while reading it is
+  `ResourceLimitError` (`limit_name="memory"`), not a bare `MemoryError`.
+- **Cost.** A CSV/TSV whose bytes contain no field starting with a leading
+  zero and no 16-digit run is parsed once, as before. Otherwise the numeric
+  columns are re-read as text once to decide. The marker warning is one
+  `isin` per text column.
+- **Chunked profiling follows the same policy** (missing cells, code columns,
+  positional names, `na_values`, `text_columns`), so its population
+  fingerprint still equals the loaded table's. Its ingestion warnings carry
+  the blank-header note but not the code or marker notes.
+
+## What the artifact records
+
+**A preprocessing decision is a proposal, not a receipt.** The artifact records
+what *would* be done to each column and why. It does not prove that any of it was
+executed, nor that a model was trained on the data described.
+
+**Configuration you supplied is recorded verbatim.** Ordinal orders and explicit
+mappings are your values, and redaction does not touch them — hiding them would
+stop the artifact showing which ordering was applied, and would make two
+different orderings indistinguishable to the config fingerprint. If those
+category names are sensitive, the artifact is sensitive. See
+[privacy.md](privacy.md).
+
+## The artifact
+
+**An audit does not prove a model was trained on the data it describes.** It
+records what preprocessing *would* do. Connecting an artifact to a trained model
+is future work.
+
+**A dataset fingerprint is comparable within one environment.** It is built on
+pandas' row hasher, so a different pandas major version can change the digest for
+identical data. Every artifact records the versions that produced it. The same
+holds for recorded dtype names: pandas 3 reports a text column as `str` where
+pandas 2 reports `object`, so the same file audited under the two majors yields
+two different, equally correct artifacts. The test suite keeps one exact fixture
+per supported major and asserts that they differ in those fields and no others.
+
+**A dataset fingerprint identifies content, not provenance.** It cannot show
+where the data came from, who collected it, or whether that was lawful.
+
+**Row and column order are part of dataset identity.** Sorting a file changes its
+fingerprint. This is deliberate — see
+[audit-artifact.md](audit-artifact.md#identity-and-diffing) — but it will
+surprise anyone expecting set semantics.
+
+**Schema compatibility is not promised yet.** Artifacts carry a schema version so
+that future migration is possible. No migration path exists today.
+
+## Training and comparison
+
+**A comparison is one split, not cross-validation.** Models are trained on one
+training set and judged on one evaluation set, drawn once and shared by every
+model in the run. A different seed gives a different split and can give a
+different order. Cross-validation is future work; it is not a hidden default.
+
+**Multiclass ROC-AUC is not computed.** It needs an explicit one-vs-rest or
+one-vs-one policy and every class present in the evaluation rows. This version
+publishes no such policy and reports the metric as not applicable, with that
+reason, rather than choosing one silently.
+
+**R² is reported as undefined on a constant evaluation target**, and with fewer
+than two evaluation rows. scikit-learn answers a constant target with `1.0` for a
+perfect constant prediction and `0.0` for a wrong one — the same `0.0` whether
+the prediction is off by 1.5 or by 892.5.
+
+**A ranking is not a recommendation.** It says which model ranked first under one
+dataset, one split, one preprocessing contract, one configuration and one metric.
+It says nothing about which model suits the problem.
+
+**Timing is observational.** It never decides a ranking and is deliberately
+excluded from serialised results, because it would make two identical runs
+compare unequal.
+
+See [training-and-comparison.md](training-and-comparison.md).
+
+## Not implemented
+
+Hyperparameter tuning, cross-validation orchestration, parallel model training,
+feature importance, SHAP, resampling, automatic class weighting, model
+persistence, and model selection of any kind. Several of these are deliberate
+product boundaries rather than missing work.

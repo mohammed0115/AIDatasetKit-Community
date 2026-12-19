@@ -1,0 +1,154 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aidatasetkit"
+version = "0.1.0a1"
+description = "Prove what happened between your data and your model: profiling, quality and leakage checks, capability-driven preprocessing, and an audit artifact published with a verifiable manifest."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "Mohammed Kamal" }]
+keywords = [
+    "data-quality",
+    "data-audit",
+    "ml-safety",
+    "provenance",
+    "data-lineage",
+    "profiling",
+    "machine-learning",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+    "Topic :: Software Development :: Quality Assurance",
+    "Typing :: Typed",
+]
+
+# Apache-2.0. The SPDX-string form (PEP 639) rather than the TOML table
+# setuptools has scheduled for removal in 2027.
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+
+# The floors are the oldest versions the full suite has passed on, together, on
+# Python 3.11 -- constraints/minimum.txt pins exactly these and CI runs it -- not
+# the oldest versions that might work. docs/supported-environments.md gives the
+# reason for each; tests/unit/test_dependency_contract.py keeps the two in step.
+# scikit-learn 1.6.1 is the first version on which every declared capability is
+# true (ExtraTrees refuses NaN on 1.5.2). There are no upper bounds.
+dependencies = [
+    "numpy>=1.26.4",
+    "pandas>=2.1.4",
+    "scipy>=1.11.4",
+    "scikit-learn>=1.6.1",
+]
+
+# Optional model backends. These are never required: a model that needs one is
+# always visible in the catalog, but raises MissingDependencyError on create().
+[project.optional-dependencies]
+# Reserved: no model uses these yet. The floors still decide what an install of
+# the extra may pull in, so lightgbm starts at 4.6.0, the fix for PYSEC-2024-231
+# / GHSA-2586-f3p4-hq84; 4.0.0 through 4.5.0 are never acceptable.
+boosting = ["xgboost>=2.0.0", "lightgbm>=4.6.0", "catboost>=1.2"]
+viz = ["matplotlib>=3.9.0"]
+# Parquet and Feather readers. 14.0.1 was the first release with the fix for
+# CVE-2023-47248, arbitrary code execution while deserializing a malicious
+# Parquet or Arrow IPC file. The floor is 17.0.0: advisory feeds
+# list pyarrow below 17.0.0 under CVE-2024-52338 (PYSEC-2024-161), untrusted
+# deserialization in the IPC and Parquet readers. The advisory text names the
+# Arrow R package; the floor is raised rather than argued. Older is never acceptable.
+parquet = ["pyarrow>=17.0.0"]
+# Excel readers. openpyxl reads .xlsx. xlrd 2.x reads BIFF .xls only; 1.x also
+# reads .xlsx and is not acceptable. The upper bound keeps that split.
+excel = ["openpyxl>=3.1.0", "xlrd>=2.0.2,<3"]
+# Everything CONTRIBUTING.md and scripts/release_smoke_test.sh ask a contributor
+# to run. Without build and twine the documented release gate cannot execute.
+# xlwt writes .xls fixtures for the reader tests. It is not a runtime dependency.
+dev = [
+    "pytest>=8.0.0",
+    "build>=1.0",
+    "twine>=5.0",
+    "xlwt>=1.3.0",
+]
+# Lint/type tools. Not pinned in constraints/minimum.txt — they are
+# CI quality-job dependencies, not a claimed runtime floor.
+quality = [
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+    "pandas-stubs>=2.1.0",
+]
+all = ["aidatasetkit[boosting,viz,parquet,excel,dev,quality]"]
+
+[project.urls]
+Homepage = "https://github.com/mohammed0115/AIDatasetKit-Community"
+Source = "https://github.com/mohammed0115/AIDatasetKit-Community"
+Issues = "https://github.com/mohammed0115/AIDatasetKit-Community/issues"
+Changelog = "https://github.com/mohammed0115/AIDatasetKit-Community/blob/main/CHANGELOG.md"
+
+[project.scripts]
+aidatasetkit = "aidatasetkit.cli.main:main"
+
+[tool.setuptools.packages.find]
+include = ["aidatasetkit*"]
+
+# PEP 561: without this marker a type checker ignores every annotation in the
+# installed package, and the "Typing :: Typed" classifier would be a claim the
+# distribution does not honour.
+[tool.setuptools.package-data]
+aidatasetkit = ["py.typed", "schemas/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config"
+filterwarnings = [
+    # Warnings gate: every warning fails the test that raised it,
+    # in every CI job. Later entries are the only, documented exceptions.
+    "error",
+    # Documented upstream exceptions for optional viz stacks.
+    "ignore::DeprecationWarning:matplotlib.*",
+    "ignore::PendingDeprecationWarning:matplotlib.*",
+]
+markers = [
+    "optional_backend: requires an optional model backend to be installed",
+    "warning_gate: first-party warning cleanliness under -W error",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["aidatasetkit", "tests", "scripts"]
+
+[tool.ruff.lint]
+# Repository-wide correctness gate: syntax errors and every Pyflakes rule
+# (undefined names, unused imports and variables, repeated keys, ...).
+# Import order (I001) is enforced on a named subset of files only, in CI, to
+# avoid a mass reformat of unrelated modules.
+select = ["E9", "F"]
+ignore = []
+
+[tool.mypy]
+# Whole-package type check. Imports are followed. Only the named
+# third-party packages, which ship no type information, are treated as Any.
+# scripts/mypy_ratchet.py compares the result with scripts/mypy_baseline.txt:
+# any new error fails, and so does a listed error that no longer occurs.
+python_version = "3.11"
+platform = "linux"
+files = ["aidatasetkit"]
+show_error_codes = true
+pretty = false
+warn_unused_configs = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["sklearn.*", "scipy.*", "openpyxl.*", "xlrd.*", "pyarrow.*"]
+ignore_missing_imports = true
+

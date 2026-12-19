@@ -1,0 +1,2 @@
+# Known mypy errors, compared by scripts/mypy_ratchet.py (file, code, message).
+# 0 errors in 0 files. Fix errors and run `python scripts/mypy_ratchet.py --update`; never add lines by hand.

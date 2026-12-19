@@ -1,0 +1,22 @@
+AIDatasetKit Community Edition
+Copyright 2026 Mohammed Kamal
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This is the frozen Generation I release (v0.1.0a1) of AIDatasetKit.
+
+-------------------------------------------------------------------------------
+Third-party data
+-------------------------------------------------------------------------------
+
+case_studies/online_shoppers/data/online_shoppers_intention.csv
+
+  Online Shoppers Purchasing Intention Dataset
+  Sakar, C. & Kastro, Y. (2018). UCI Machine Learning Repository.
+  https://doi.org/10.24432/C5F88Q
+  https://archive.ics.uci.edu/dataset/468/online+shoppers+purchasing+intention
+
+  Licensed under the Creative Commons Attribution 4.0 International licence
+  (CC BY 4.0): https://creativecommons.org/licenses/by/4.0/
+  The file is a copy of the CSV published by UCI. It is not covered by the
+  Apache License and is not part of the installable package.
